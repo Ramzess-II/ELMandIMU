@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 
 #include "proto.h"
@@ -36,6 +37,7 @@ static int s_kept_n;
 static int s_kept_writes;
 static bool s_kept_ready;
 static portMUX_TYPE s_kept_lock = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t s_kept_mutex;    // snapshot and write of the blob as one step: two tasks must not write out of order
 
 static void vadd(char level, const char *code, const char *fmt, va_list ap)
 {
@@ -105,6 +107,7 @@ void events_add_kept(char level, const char *code, const char *fmt, ...)
     strlcpy(k.code, code, sizeof(k.code));
     strlcpy(k.text, text, sizeof(k.text));
     bool write = false;
+    xSemaphoreTake(s_kept_mutex, portMAX_DELAY);
     portENTER_CRITICAL(&s_kept_lock);
     // The same event again and again says nothing new.
     bool same = s_kept_n > 0 && s_kept[s_kept_n - 1].age == 0 && strcmp(s_kept[s_kept_n - 1].code, k.code) == 0 &&
@@ -122,6 +125,7 @@ void events_add_kept(char level, const char *code, const char *fmt, ...)
     if (write) {
         kept_store();
     }
+    xSemaphoreGive(s_kept_mutex);
 }
 
 void events_restore(void)
@@ -150,6 +154,7 @@ void events_restore(void)
         s_kept[kept++] = all[i];
     }
     s_kept_n = kept;
+    s_kept_mutex = xSemaphoreCreateMutex();
     s_kept_ready = true;
     if (kept != n || kept > 0) {
         kept_store();
