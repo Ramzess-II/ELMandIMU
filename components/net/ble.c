@@ -188,7 +188,7 @@ static void log_unsecure(link_t *l)
     if (l->enc_status) {
         snprintf(enc, sizeof(enc), "%d", l->enc_status);
     }
-    events_add('W', "BT_UNSECURE", "%lu bonded %d resolved %d secreq %s enc %s", (unsigned long)(now - l->at_ms),
+    events_add_kept('W', "BT_UNSECURE", "%lu bonded %d resolved %d secreq %s enc %s", (unsigned long)(now - l->at_ms),
                l->peer_bonded, l->resolved, sec, enc);
 }
 
@@ -219,11 +219,11 @@ static void window_close(void)
 static void pair_failed(int status)
 {
     s_fails++;
-    events_add('W', "BT_PAIR_FAIL", "status %d", status);
+    events_add_kept('W', "BT_PAIR_FAIL", "status %d", status);
     if (s_fails >= MAX_FAILS) {
         s_fails = 0;
         s_lock_until = now_s() + LOCKOUT_S;
-        events_add('W', "BT_LOCKOUT", "%d s", LOCKOUT_S);
+        events_add_kept('W', "BT_LOCKOUT", "%d s", LOCKOUT_S);
     }
     gate();
 }
@@ -267,6 +267,46 @@ static void count_bonds(void)
     s_bonds = n;
 }
 
+static int count_irk_cb(int obj_type, union ble_store_value *val, void *arg)
+{
+    int *irks = arg;
+    if (val->sec.irk_present) {
+        (*irks)++;
+    }
+    return 0;
+}
+
+// Bonded phones whose IRK is stored: the entries the resolving list of the controller is filled from.
+static int count_irks(void)
+{
+    int irks = 0;
+    ble_store_iterate(BLE_STORE_OBJ_TYPE_PEER_SEC, count_irk_cb, &irks);
+    return irks;
+}
+
+// An identity address, not a private one the controller left unresolved.
+static bool addr_is_identity(const ble_addr_t *a)
+{
+    return a->type == BLE_ADDR_PUBLIC || (a->val[5] & 0xC0) == 0xC0;
+}
+
+static int (*s_store_read)(int obj_type, const union ble_store_key *key, union ble_store_value *val);
+
+// The controller asks for the key of a phone (LTK request) and the store has none: the phone gets an encryption
+// failure and may drop its bond. Only this lookup reads OUR_SEC by an address; the iterations use BLE_ADDR_ANY.
+static int store_read(int obj_type, const union ble_store_key *key, union ble_store_value *val)
+{
+    int rc = s_store_read(obj_type, key, val);
+    if (rc == BLE_HS_ENOENT && obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC &&
+        ble_addr_cmp(&key->sec.peer_addr, BLE_ADDR_ANY) != 0) {
+        char a[BLE_ADDR_LEN];
+        addr_str(&key->sec.peer_addr, a);
+        events_add_kept('W', "BT_KEY_MISSING", "%s type %d resolved %d irks %d bonds %d", a, key->sec.peer_addr.type,
+                        addr_is_identity(&key->sec.peer_addr), count_irks(), (int)s_bonds);
+    }
+    return rc;
+}
+
 // ---- реклама и соединение ----
 
 // The recovery window on a full box: the phone with the oldest last HELLO is forgotten and its link drops. A phone
@@ -301,7 +341,7 @@ static int drop_least_recent(void)
         char a[BLE_ADDR_LEN];
         addr_str(&peers[victim], a);
         cfg_phone_erase(a);
-        events_add('W', "BT_DROP", "%s", a);
+        events_add_kept('W', "BT_DROP", "%s", a);
     }
     count_bonds();
     return rc;
@@ -567,6 +607,11 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         // ignored: a stranger who spoofs the address of a paired phone must not erase its bond (BLE-15). In a window the
         // old bond has to go before RETRY: NimBLE reads the store again and silently ignores the request while the
         // bond is there, so the phone would never pair.
+        if (ble_gap_conn_find(ev->repeat_pairing.conn_handle, &d) == 0) {
+            char a[BLE_ADDR_LEN];
+            addr_str(&d.peer_id_addr, a);
+            events_add_kept('W', "BT_REPAIR", "%s window %d", a, pairing_allowed());
+        }
         if (!pairing_allowed()) {
             return BLE_GAP_REPEAT_PAIRING_IGNORE;
         }
@@ -583,7 +628,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             ble_gap_terminate(ev->passkey.conn_handle, BLE_ERR_AUTH_FAIL);
         } else if (full() && !l->peer_bonded && !recovery_open()) {
             // A new phone doesn't push out a paired one.
-            events_add('W', "BT_FULL", "%d", (int)s_bonds);
+            events_add_kept('W', "BT_FULL", "%d", (int)s_bonds);
             ble_gap_terminate(ev->passkey.conn_handle, BLE_ERR_AUTH_FAIL);
         } else {
             taskENTER_CRITICAL(&s_code_lock);
@@ -679,6 +724,8 @@ static void on_reset(int reason)
 
 static void on_sync(void)
 {
+    // The stack restores the bonds and the IRKs before this callback: advertising must not be on yet.
+    bool adv_early = ble_gap_adv_active();
     int rc = ble_hs_util_ensure_addr(0);
     if (rc == 0) {
         rc = ble_hs_id_infer_auto(0, &s_addr_type);
@@ -688,6 +735,7 @@ static void on_sync(void)
         return;
     }
     count_bonds();
+    events_add('I', "BT_BOOT", "bonds %d irks %d adv early %d", (int)s_bonds, count_irks(), adv_early);
     // Once, at the first start of the stack after a power-on.
     if (s_reset) {
         s_reset = false;
@@ -750,6 +798,8 @@ static esp_err_t stack_up(void)
         return ESP_FAIL;
     }
     ble_store_config_init();
+    s_store_read = ble_hs_cfg.store_read_cb;
+    ble_hs_cfg.store_read_cb = store_read;
     nimble_port_freertos_init(host_task);
     return ESP_OK;
 }
@@ -957,7 +1007,7 @@ void ble_poll(void)
                 // than `now` (a write to RX or OTA, or ENC_CHANGE, right after now_s()); an unsigned difference
                 // would wrap and drop a live link.
                 ESP_LOGW(TAG, "связь молчит %d с — отключаю", IDLE_DEADLINE_S);
-                events_add('W', "BT_IDLE", "%d s", IDLE_DEADLINE_S);
+                events_add_kept('W', "BT_IDLE", "%d s", IDLE_DEADLINE_S);
                 ble_gap_terminate(l->conn, BLE_ERR_REM_USER_CONN_TERM);
                 l->last_rx_s = now;
             }
