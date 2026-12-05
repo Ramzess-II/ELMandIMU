@@ -62,6 +62,9 @@ typedef struct {
 } phone_t;
 static phone_t s_phones[BLE_LINKS];
 static bool    s_phone;
+// The path of the car (motion_dist_mm) when the last phone left, or 0 at power-on: DROVE tells what came after it.
+static uint64_t s_dist_no_phone_mm;
+#define DROVE_MIN_MM 100000     // a shorter way without a phone is not told
 static uint16_t s_cal_conn = NO_CONN;
 // The phone that has forgotten itself: its link is dropped after the reply has gone.
 static uint16_t s_drop_conn = NO_CONN;
@@ -504,13 +507,20 @@ static void hello(uint16_t from, char **f, int n, int64_t now)
         if (!p) {
             return;
         }
-        if (!s_phone) {
+        bool first = !s_phone;
+        if (first) {
             s_sent_ev = events_last();      // a phone that joins later asks EVENTS for the older ones
         }
         p->conn = from;
         p->since = now;
         s_phone = true;
         events_add('I', "PHONE_CONNECTED", "ble");
+        if (first) {
+            uint64_t drove_mm = motion_dist_mm() - s_dist_no_phone_mm;
+            if (drove_mm >= DROVE_MIN_MM) {
+                events_add('I', "DROVE", "%llu m", (unsigned long long)(drove_mm / 1000));
+            }
+        }
         s_ngs_now = s_ngi_now = true;
         remember_phone(from, n > 3 ? f[3] : NULL, n > 4 ? f[4] : NULL);
         cfg_quick_power_ons_clear();
@@ -542,6 +552,7 @@ static void forget_conn(uint16_t conn)
 // The phone has left: no command for HELLO_TIMEOUT_US, or its link has dropped.
 static void phones_tick(int64_t now)
 {
+    bool had_phone = s_phone;
     s_phone = false;
     for (int i = 0; i < BLE_LINKS; i++) {
         phone_t *p = &s_phones[i];
@@ -564,6 +575,9 @@ static void phones_tick(int64_t now)
         } else {
             s_phone = true;
         }
+    }
+    if (had_phone && !s_phone) {
+        s_dist_no_phone_mm = motion_dist_mm();
     }
 }
 

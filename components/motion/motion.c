@@ -804,6 +804,14 @@ void motion_set_speed(int kmh, int64_t t_us)
     taskEXIT_CRITICAL(&s_lock);
 }
 
+uint64_t motion_dist_mm(void)
+{
+    taskENTER_CRITICAL(&s_lock);
+    uint64_t d = (uint64_t)s_pub.dist_mm;
+    taskEXIT_CRITICAL(&s_lock);
+    return d;
+}
+
 void motion_take_packet(motion_packet_t *out)
 {
     int64_t now = esp_timer_get_time();
