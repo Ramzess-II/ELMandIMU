@@ -53,6 +53,7 @@ typedef struct {
     bool secure, subscribed, pairing;
     bool admitted;              // new phone pairing in the recovery window, not finished
     bool paired;                // paired with the code on this link: AUTH_SET may replace the key of the phone
+    bool want_pair;             // assembly mode: the phone sent AUTH or AUTH_SET, so it is a normal app (BLE-17)
     bool peer_bonded, secreq_sent, resolved, unsecure_logged;
     int secreq_rc;              // the result of our own ble_gap_security_initiate(), valid with secreq_sent
     int enc_status;             // the status of the last failed encryption, 0 if none
@@ -431,6 +432,12 @@ static void link_steps(link_t *l)
 {
     uint16_t conn = l->conn;
     uint32_t now = now_ms();
+    if (cfg_assembly() && l->want_pair && !l->secure && !l->secreq_sent && !l->pairing && pairing_allowed()) {
+        // The first normal pairing ends the mode (BLE-17); nothing else on an open link starts it, iOS in particular.
+        l->secreq_sent = true;
+        l->secreq_rc = ble_gap_security_initiate(conn);
+        ESP_LOGI(TAG, "assembly: a normal app asks for the pairing (%d)", l->secreq_rc);
+    }
     if (!l->secure && !cfg_assembly()) {
         if (!l->secreq_sent && !l->pairing && now - l->at_ms >= SECREQ_DELAY_MS &&
             (l->peer_bonded || pairing_allowed())) {
@@ -920,6 +927,18 @@ bool ble_link_addr(uint16_t conn, char addr[BLE_ADDR_LEN])
     }
     xSemaphoreGive(s_lock);
     return ok;
+}
+
+void ble_link_want_pairing(uint16_t conn)
+{
+    if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(500)) != pdTRUE) {
+        return;
+    }
+    link_t *l = s_up ? link_find(conn) : NULL;
+    if (l) {
+        l->want_pair = true;
+    }
+    xSemaphoreGive(s_lock);
 }
 
 bool ble_link_paired(uint16_t conn)

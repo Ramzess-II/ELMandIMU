@@ -750,6 +750,10 @@ static void auth_set(uint16_t from, char **f, int n, int seq)
 {
     uint8_t key[PHONE_AUTH_KEY_LEN], old[PHONE_AUTH_KEY_LEN];
     char addr[BLE_ADDR_LEN];
+    if (cfg_assembly()) {
+        // Only a normal app sends it (BLE-17): the box starts the pairing that ends the mode.
+        ble_link_want_pairing(from);
+    }
     if (n < 4 || !hex_decode(f[3], key, sizeof(key))) {
         send_reply(from, seq, "ERR,VALUE");
     } else if (!ble_link_addr(from, addr)) {
@@ -774,6 +778,9 @@ static void auth(uint16_t from, char **f, int n, int seq)
 {
     uint8_t key[PHONE_AUTH_KEY_LEN], nonce[AUTH_NONCE_LEN], mac[32];
     char addr[BLE_ADDR_LEN];
+    if (cfg_assembly()) {
+        ble_link_want_pairing(from);
+    }
     if (n < 4 || !hex_decode(f[3], nonce, sizeof(nonce))) {
         send_reply(from, seq, "ERR,VALUE");
         return;

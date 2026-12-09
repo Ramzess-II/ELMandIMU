@@ -66,6 +66,9 @@ bool ble_link_up(uint16_t conn);
 bool ble_link_addr(uint16_t conn, char addr[BLE_ADDR_LEN]);
 // The phone of the link paired with the code on it, not only reconnected with its bond.
 bool ble_link_paired(uint16_t conn);
+// Assembly mode (BLE-17): the phone behind the link is a normal app (it sent AUTH or AUTH_SET), so the box starts the
+// pairing that ends the mode, when the pairing window is open.
+void ble_link_want_pairing(uint16_t conn);
 // The payload of one notification or write of the link.
 int ble_link_mtu(uint16_t conn);
 
