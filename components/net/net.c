@@ -706,6 +706,7 @@ static bool hex_decode(const char *hex, uint8_t *out, size_t len)
 static struct {
     char addr[BLE_ADDR_LEN];
     uint8_t key[PHONE_AUTH_KEY_LEN];
+    uint16_t conn;
     bool used;
 } s_ram_keys[BLE_LINKS];
 static int s_ram_next;
@@ -721,7 +722,7 @@ static bool ram_key_get(const char *addr, uint8_t key[PHONE_AUTH_KEY_LEN])
     return false;
 }
 
-static void ram_key_set(const char *addr, const uint8_t key[PHONE_AUTH_KEY_LEN])
+static void ram_key_set(uint16_t conn, const char *addr, const uint8_t key[PHONE_AUTH_KEY_LEN])
 {
     int k = -1;
     for (int i = 0; i < BLE_LINKS && k < 0; i++) {
@@ -734,8 +735,23 @@ static void ram_key_set(const char *addr, const uint8_t key[PHONE_AUTH_KEY_LEN])
         s_ram_next = (s_ram_next + 1) % BLE_LINKS;
     }
     s_ram_keys[k].used = true;
+    s_ram_keys[k].conn = conn;
     strlcpy(s_ram_keys[k].addr, addr, sizeof(s_ram_keys[k].addr));
     memcpy(s_ram_keys[k].key, key, PHONE_AUTH_KEY_LEN);
+}
+
+// The pairing ended the assembly mode: the app counts the key as confirmed, so the box keeps it under the identity
+// address of the bond (the phone may have used a private one before the pairing).
+void net_assembly_paired(uint16_t conn, const char *addr)
+{
+    for (int i = 0; i < BLE_LINKS; i++) {
+        if (s_ram_keys[i].used && s_ram_keys[i].conn == conn) {
+            if (!cfg_phone_key_set(addr, s_ram_keys[i].key)) {
+                ESP_LOGE(TAG, "the key of the assembly mode not saved");
+            }
+        }
+        memset(&s_ram_keys[i], 0, sizeof(s_ram_keys[i]));
+    }
 }
 
 static bool key_get(const char *addr, uint8_t key[PHONE_AUTH_KEY_LEN])
@@ -759,7 +775,7 @@ static void auth_set(uint16_t from, char **f, int n, int seq)
     } else if (!ble_link_addr(from, addr)) {
         send_reply(from, seq, "ERR,BT");
     } else if (cfg_assembly()) {
-        ram_key_set(addr, key);
+        ram_key_set(from, addr, key);
         send_reply(from, seq, "OK");
     } else if (cfg_phone_key_get(addr, old) && (memcmp(old, key, sizeof(key)) == 0 || !ble_link_paired(from))) {
         bool same = memcmp(old, key, sizeof(key)) == 0;

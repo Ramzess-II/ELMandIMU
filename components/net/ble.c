@@ -28,6 +28,7 @@
 #define IDLE_DEADLINE_S     30      // encrypted and no write to RX or OTA this long: dropped (the app sends HELLO each 1 s)
 #define UNSECURE_EVENT_MS   10000   // BT_UNSECURE not more often than this
 #define SECREQ_DELAY_MS     1500    // столько ждём, что телефон включит шифрование сам
+#define ASSEMBLY_QUIET_MS   3000    // assembly mode: a phone that subscribed and writes nothing this long waits for the pairing
 #define LOCKOUT_S           60      // пауза после трёх неверных кодов подряд
 #define MAX_FAILS           3
 #define RX_QUEUE            16      // 4 KB: the app sends up to 9 CAR_SET next to HELLO, and two phones share it
@@ -53,7 +54,8 @@ typedef struct {
     bool secure, subscribed, pairing;
     bool admitted;              // new phone pairing in the recovery window, not finished
     bool paired;                // paired with the code on this link: AUTH_SET may replace the key of the phone
-    bool want_pair;             // assembly mode: the phone sent AUTH or AUTH_SET, so it is a normal app (BLE-17)
+    bool want_pair;             // assembly mode: the phone is a normal app: it sent AUTH or AUTH_SET, or stays silent (BLE-17)
+    bool wrote;                 // the phone wrote to RX or OTA on this link
     bool peer_bonded, secreq_sent, resolved, unsecure_logged;
     int secreq_rc;              // the result of our own ble_gap_security_initiate(), valid with secreq_sent
     int enc_status;             // the status of the last failed encryption, 0 if none
@@ -432,6 +434,11 @@ static void link_steps(link_t *l)
 {
     uint16_t conn = l->conn;
     uint32_t now = now_ms();
+    // The Android app sends nothing to a box it is not paired with, and pairs when the box asks (BLE-17); the app of the
+    // assembly mode sends HELLO at once.
+    if (cfg_assembly() && l->subscribed && !l->wrote && now - l->at_ms >= ASSEMBLY_QUIET_MS) {
+        l->want_pair = true;
+    }
     if (cfg_assembly() && l->want_pair && !l->secure && !l->secreq_sent && !l->pairing && pairing_allowed()) {
         // The first normal pairing ends the mode (BLE-17); nothing else on an open link starts it, iOS in particular.
         l->secreq_sent = true;
@@ -587,6 +594,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             if (cfg_assembly()) {
                 // The first bond makes the box a normal one; links that are not encrypted lose their writes.
                 cfg_assembly_end();
+                net_assembly_paired(ev->enc_change.conn_handle, a);
                 events_add('I', "ASSEMBLY_END", "%s", a);
             }
             // A phone that pairs again keeps its record and key: it may still hold the key as proven and would
@@ -691,6 +699,7 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     }
     l->last_rx_s = now_s();
+    l->wrote = true;
     if (attr == s_rx_handle) {
         rx_item_t it;
         it.conn = conn;

@@ -69,6 +69,9 @@ bool ble_link_paired(uint16_t conn);
 // Assembly mode (BLE-17): the phone behind the link is a normal app (it sent AUTH or AUTH_SET), so the box starts the
 // pairing that ends the mode, when the pairing window is open.
 void ble_link_want_pairing(uint16_t conn);
+// Implemented in net.c: the first pairing ended the assembly mode, the key that the phone of the link gave in RAM is
+// kept for the bond.
+void net_assembly_paired(uint16_t conn, const char *addr);
 // The payload of one notification or write of the link.
 int ble_link_mtu(uint16_t conn);
 
