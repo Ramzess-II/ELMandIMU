@@ -10,7 +10,7 @@
 // The advertisement has, besides the UUID of the service, the manufacturer data: the company 0xFFFF, the format
 // version (2), the flags byte and the 4 ASCII characters of the box id (the XXXX of NonGPS-XXXX). Flags: bit 0 - the
 // pairing window is open, bit 1 - the box has no room for a new phone, bit 2 - the box has phones: a new one is
-// added from them.
+// added from them, bit 3 - the assembly mode (BLE-17): no encryption, no bonds.
 #pragma once
 
 #include <stdbool.h>

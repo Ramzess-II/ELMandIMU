@@ -17,9 +17,11 @@
 #define KEY_POWER_ONS "power_ons"
 #define KEY_QUICK_ONS "quick_ons"
 #define KEY_OLD_RECOVERY_CODE "rec_code"   // 0.5.x: the random recovery code, gone in 0.6.0
+#define KEY_ASSEMBLED "assembled"          // u8: 0 - assembly mode (BLE-17), 1 - a normal box
 
 static uint32_t s_power_ons;
 static uint32_t s_quick_ons;
+static volatile bool s_assembly;
 
 typedef enum { T_STR, T_INT, T_FLOAT } type_t;
 
@@ -153,8 +155,61 @@ static void erase_old_recovery_code(void)
     nvs_close(h);
 }
 
+static bool write_assembled(uint8_t v)
+{
+    nvs_handle_t h;
+    if (nvs_open(CONFIG_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    bool ok = nvs_set_u8(h, KEY_ASSEMBLED, v) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+// BLE-17. Decided before anything else is written, as a box that has just been erased and flashed has an empty NVS and
+// a field box that was updated by OTA has not: one without the key is a bench box only if no entry exists at all.
+static void load_assembly(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    bool have = nvs_open(CONFIG_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK;
+    if (have) {
+        have = nvs_get_u8(h, KEY_ASSEMBLED, &v) == ESP_OK;
+        nvs_close(h);
+    }
+    if (have) {
+        s_assembly = v == 0;
+        return;
+    }
+    nvs_iterator_t it = NULL;
+    bool empty = nvs_entry_find(NVS_DEFAULT_PART_NAME, NULL, NVS_TYPE_ANY, &it) == ESP_ERR_NVS_NOT_FOUND;
+    if (it) {
+        nvs_release_iterator(it);
+    }
+    // A key that cannot be written would leave the next boot to decide again, with the counters written: normal.
+    s_assembly = write_assembled(empty ? 0 : 1) && empty;
+    ESP_LOGI(TAG, "assembled key missing, NVS %s: %s mode", empty ? "empty" : "not empty",
+             s_assembly ? "assembly" : "normal");
+}
+
+bool cfg_assembly(void)
+{
+    return s_assembly;
+}
+
+void cfg_assembly_end(void)
+{
+    if (s_assembly) {
+        s_assembly = false;
+        if (!write_assembled(1)) {
+            ESP_LOGE(TAG, "assembled=1 not written");
+        }
+    }
+}
+
 void cfg_init(int default_imu_odr, bool power_on)
 {
+    load_assembly();
     erase_old_recovery_code();
     count_power_on(power_on);
     static char odr[12];
@@ -501,6 +556,17 @@ void cfg_factory_reset(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "factory reset: NVS erase: %s", esp_err_to_name(err));
     }
+    // The erased box would be taken for a bench box: FACTORY_RESET and ASSEMBLY_DONE both leave a normal one (BLE-17).
+    err = nvs_flash_init();
+    if (err == ESP_OK) {
+        if (!write_assembled(1)) {
+            ESP_LOGE(TAG, "factory reset: assembled=1 not written");
+        }
+        nvs_flash_deinit();
+    } else {
+        ESP_LOGE(TAG, "factory reset: NVS init: %s", esp_err_to_name(err));
+    }
+    s_assembly = false;
     s_factory_magic = FACTORY_MAGIC;
 }
 

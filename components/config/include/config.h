@@ -30,8 +30,14 @@ uint32_t cfg_quick_power_ons(void);
 // The box has run a minute or a phone has linked: this power-on is not a quick one.
 void cfg_quick_power_ons_clear(void);
 
-// FACTORY_RESET: erases the whole NVS partition (settings, phones, bonds, car values, counters). The firmware, the OTA
-// slots and the eFuse stay. The caller reboots; that boot counts as a power-on (cfg_after_factory_reset).
+// The assembly mode (spec BLE-17): NVS key assembled=0. Set by cfg_init from the key; a missing key means a bench box
+// (assembly) when the NVS has no entry at all and a field box updated by OTA (normal) otherwise, and is written.
+bool cfg_assembly(void);
+// The first normal pairing ends the mode for good: writes assembled=1.
+void cfg_assembly_end(void);
+
+// FACTORY_RESET and ASSEMBLY_DONE: erases the whole NVS partition (settings, phones, bonds, car values, counters), then
+// writes assembled=1. The firmware, the OTA slots and the eFuse stay. The caller reboots; that boot counts as a power-on (cfg_after_factory_reset).
 void cfg_factory_reset(void);
 // True on the boot that follows cfg_factory_reset.
 bool cfg_after_factory_reset(void);

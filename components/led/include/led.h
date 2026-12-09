@@ -12,6 +12,7 @@ typedef enum {
     LED_FAST,   // 5 раз в секунду: Bluetooth запускается или не запустился
     LED_IDLE,   // 0.1 с горит, 0.9 с нет: ждём телефон
     LED_ON,     // горит: телефон подключён
+    LED_ASSEMBLY, // two flashes (0.1 s on, 0.1 s off) a second: the assembly mode, BLE-17
 } led_base_t;
 
 esp_err_t led_start(void);

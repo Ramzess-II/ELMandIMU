@@ -108,6 +108,11 @@ static void update_led(void)
         led_set(LED_OFF, 0);
         return;
     }
+    // BLE-17: over every other pattern, as a box that is not finished is to be seen at packing.
+    if (cfg_assembly()) {
+        led_set(LED_ASSEMBLY, 0);
+        return;
+    }
     net_state_t net;
     imu_status_t imu;
     obd_status_t obd;

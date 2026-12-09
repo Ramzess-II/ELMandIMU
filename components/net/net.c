@@ -483,7 +483,8 @@ static void clean_name(const char *in, char *out, size_t size)
 static void remember_phone(uint16_t conn, const char *name_in, const char *time_in)
 {
     char addr[BLE_ADDR_LEN];
-    if (!name_in || !ble_link_addr(conn, addr)) {
+    // Nothing of a phone stays on a bench box (BLE-17).
+    if (cfg_assembly() || !name_in || !ble_link_addr(conn, addr)) {
         return;
     }
     char name[PHONE_NAME_MAX + 1], old[PHONE_NAME_MAX + 1];
@@ -701,6 +702,47 @@ static bool hex_decode(const char *hex, uint8_t *out, size_t len)
     return true;
 }
 
+// The keys of the assembly mode (BLE-17): in RAM only, so a reboot forgets them. The newest one of a phone wins.
+static struct {
+    char addr[BLE_ADDR_LEN];
+    uint8_t key[PHONE_AUTH_KEY_LEN];
+    bool used;
+} s_ram_keys[BLE_LINKS];
+static int s_ram_next;
+
+static bool ram_key_get(const char *addr, uint8_t key[PHONE_AUTH_KEY_LEN])
+{
+    for (int i = 0; i < BLE_LINKS; i++) {
+        if (s_ram_keys[i].used && strcmp(s_ram_keys[i].addr, addr) == 0) {
+            memcpy(key, s_ram_keys[i].key, PHONE_AUTH_KEY_LEN);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void ram_key_set(const char *addr, const uint8_t key[PHONE_AUTH_KEY_LEN])
+{
+    int k = -1;
+    for (int i = 0; i < BLE_LINKS && k < 0; i++) {
+        if (s_ram_keys[i].used && strcmp(s_ram_keys[i].addr, addr) == 0) {
+            k = i;
+        }
+    }
+    if (k < 0) {
+        k = s_ram_next;
+        s_ram_next = (s_ram_next + 1) % BLE_LINKS;
+    }
+    s_ram_keys[k].used = true;
+    strlcpy(s_ram_keys[k].addr, addr, sizeof(s_ram_keys[k].addr));
+    memcpy(s_ram_keys[k].key, key, PHONE_AUTH_KEY_LEN);
+}
+
+static bool key_get(const char *addr, uint8_t key[PHONE_AUTH_KEY_LEN])
+{
+    return cfg_assembly() ? ram_key_get(addr, key) : cfg_phone_key_get(addr, key);
+}
+
 // AUTH_SET,<32 hex>: the phone gives the box a key once per bond. The same key again is taken, as the reply may have
 // been lost; another one is refused, unless the phone paired with the code on this link: a key goes away only with
 // the bond (BT_FORGET) or is replaced by the phone that paired again.
@@ -712,6 +754,9 @@ static void auth_set(uint16_t from, char **f, int n, int seq)
         send_reply(from, seq, "ERR,VALUE");
     } else if (!ble_link_addr(from, addr)) {
         send_reply(from, seq, "ERR,BT");
+    } else if (cfg_assembly()) {
+        ram_key_set(addr, key);
+        send_reply(from, seq, "OK");
     } else if (cfg_phone_key_get(addr, old) && (memcmp(old, key, sizeof(key)) == 0 || !ble_link_paired(from))) {
         bool same = memcmp(old, key, sizeof(key)) == 0;
         send_reply(from, seq, same ? "OK" : "ERR,EXISTS");
@@ -733,7 +778,7 @@ static void auth(uint16_t from, char **f, int n, int seq)
         send_reply(from, seq, "ERR,VALUE");
         return;
     }
-    if (!ble_link_addr(from, addr) || !cfg_phone_key_get(addr, key)) {
+    if (!ble_link_addr(from, addr) || !key_get(addr, key)) {
         send_reply(from, seq, "ERR,NOKEY");
         return;
     }
@@ -917,6 +962,13 @@ static void handle_cmd(uint16_t from, char **f, int n, int64_t now)
     } else if (strcmp(cmd, "BT_FORGET") == 0) {
         // Forgetting all the phones is gone: FACTORY_RESET does it, with the rest.
         send_reply(from, seq, "ERR,VALUE");
+    } else if (strcmp(cmd, "ASSEMBLY_DONE") == 0 && cfg_assembly()) {
+        // The end of the assembly (BLE-17), from any phone: the reply goes first, then the box is erased like by
+        // FACTORY_RESET, which leaves it a normal one, and reboots into the pairing window.
+        send_reply(from, seq, "OK");
+        vTaskDelay(pdMS_TO_TICKS(FACTORY_RESET_DELAY_MS));
+        cfg_factory_reset();
+        esp_restart();
     } else if (strcmp(cmd, "FACTORY_RESET") == 0) {
         // Only the leader phone gets here (changes_box). The reply goes first; then the whole NVS partition goes and the
         // box reboots, which counts as a power-on: the pairing window opens on the empty box.
