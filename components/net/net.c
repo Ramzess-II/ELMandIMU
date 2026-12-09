@@ -711,10 +711,12 @@ static struct {
 } s_ram_keys[BLE_LINKS];
 static int s_ram_next;
 
-static bool ram_key_get(const char *addr, uint8_t key[PHONE_AUTH_KEY_LEN])
+// The link that uses the key now is the one whose pairing net_assembly_paired() gets: the phone may reconnect.
+static bool ram_key_get(uint16_t conn, const char *addr, uint8_t key[PHONE_AUTH_KEY_LEN])
 {
     for (int i = 0; i < BLE_LINKS; i++) {
         if (s_ram_keys[i].used && strcmp(s_ram_keys[i].addr, addr) == 0) {
+            s_ram_keys[i].conn = conn;
             memcpy(key, s_ram_keys[i].key, PHONE_AUTH_KEY_LEN);
             return true;
         }
@@ -754,9 +756,9 @@ void net_assembly_paired(uint16_t conn, const char *addr)
     }
 }
 
-static bool key_get(const char *addr, uint8_t key[PHONE_AUTH_KEY_LEN])
+static bool key_get(uint16_t conn, const char *addr, uint8_t key[PHONE_AUTH_KEY_LEN])
 {
-    return cfg_assembly() ? ram_key_get(addr, key) : cfg_phone_key_get(addr, key);
+    return cfg_assembly() ? ram_key_get(conn, addr, key) : cfg_phone_key_get(addr, key);
 }
 
 // AUTH_SET,<32 hex>: the phone gives the box a key once per bond. The same key again is taken, as the reply may have
@@ -801,7 +803,7 @@ static void auth(uint16_t from, char **f, int n, int seq)
         send_reply(from, seq, "ERR,VALUE");
         return;
     }
-    if (!ble_link_addr(from, addr) || !key_get(addr, key)) {
+    if (!ble_link_addr(from, addr) || !key_get(from, addr, key)) {
         send_reply(from, seq, "ERR,NOKEY");
         return;
     }
