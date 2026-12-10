@@ -7,7 +7,8 @@
   GET,data_hz (read a setting), GET (the settings that are not at their default),
   REBOOT, BT_PAIR,<6 цифр> (на 2 хвилини дозволити один новий телефон з цим кодом), BT_LIST,
   BT_FORGET,<адреса> (забути один телефон),
-  FACTORY_RESET (стерти весь NVS блока і перезавантажити; лише з телефону-лідера, без підтвердження)
+  FACTORY_RESET (стерти весь NVS блока і перезавантажити; лише з телефону-лідера, без підтвердження),
+  ASSEMBLY_DONE (only a box in the assembly mode, BLE-17: the same erase, and the box is a normal one)
 По умолчанию NGD печатается раз в секунду, ключ --all печатает все.
 
     pip install bleak
@@ -20,6 +21,8 @@
 
 Перед первым подключением ноутбук надо привязать к блоку средствами системы (Windows: Параметры →
 Bluetooth → Добавить устройство; Linux: bluetoothctl pair). Система спросит код из шести цифр: 123456.
+A box in the assembly mode (advertising flag bit 3, the LED flashes twice a second) needs no pairing at all: the
+laptop connects and talks to it as it is, and nothing stays on either side.
 Блок принимает новую привязку только в «окне сопряжения»: 2 хвилини після подачі живлення на блок без
 телефонів, 2 хвилини після трьох швидких вмикань блока з телефонами (вікно відновлення, код 123456,
 повний блок забуває телефон із найстарішим HELLO), або після команди BT_PAIR,<код> з уже прив'язаного
@@ -78,7 +81,8 @@ async def find(name):
     for dev, adv in found.values():
         if SVC in [u.lower() for u in adv.service_uuids] and (not name or adv.local_name == name):
             # Manufacturer data 0xFFFF, version 2: the version, the flags (bit 0: the pairing window is open,
-            # bit 1: no room for a phone, bit 2: the box has phones) and the 4 ASCII characters of the box id.
+            # bit 1: no room for a phone, bit 2: the box has phones, bit 3: the assembly mode) and the 4 ASCII
+            # characters of the box id.
             mfg = adv.manufacturer_data.get(0xFFFF, b"")
             version = mfg[0] if mfg else 0
             flags = mfg[1] if len(mfg) >= 2 else 0
@@ -86,7 +90,7 @@ async def find(name):
             print(f"нашёл {adv.local_name or '?'} {dev.address}, уровень {adv.rssi} дБм, "
                   f"формат рекламы {version}, id {box_id}, окно сопряжения "
                   f"{'открыто' if flags & 1 else 'закрыто'}, телефоны {'есть' if flags & 4 else 'нет'}, "
-                  f"места {'нет' if flags & 2 else 'есть'}")
+                  f"места {'нет' if flags & 2 else 'есть'}" + (", РЕЖИМ СКЛАДАННЯ" if flags & 8 else ""))
             return dev
     return None
 

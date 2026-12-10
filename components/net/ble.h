@@ -10,7 +10,7 @@
 // The advertisement has, besides the UUID of the service, the manufacturer data: the company 0xFFFF, the format
 // version (2), the flags byte and the 4 ASCII characters of the box id (the XXXX of NonGPS-XXXX). Flags: bit 0 - the
 // pairing window is open, bit 1 - the box has no room for a new phone, bit 2 - the box has phones: a new one is
-// added from them.
+// added from them, bit 3 - the assembly mode (BLE-17): no encryption, no bonds.
 #pragma once
 
 #include <stdbool.h>
@@ -66,6 +66,12 @@ bool ble_link_up(uint16_t conn);
 bool ble_link_addr(uint16_t conn, char addr[BLE_ADDR_LEN]);
 // The phone of the link paired with the code on it, not only reconnected with its bond.
 bool ble_link_paired(uint16_t conn);
+// Assembly mode (BLE-17): the phone behind the link is a normal app (it sent AUTH or AUTH_SET), so the box starts the
+// pairing that ends the mode, when the pairing window is open.
+void ble_link_want_pairing(uint16_t conn);
+// Implemented in net.c: the first pairing ended the assembly mode, the key that the phone of the link gave in RAM is
+// kept for the bond.
+void net_assembly_paired(uint16_t conn, const char *addr);
 // The payload of one notification or write of the link.
 int ble_link_mtu(uint16_t conn);
 

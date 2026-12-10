@@ -290,6 +290,15 @@ python tools/nogps_ble.py --ota release/nogps-esp32s3-s3zero-0.4.0.bin
 Перезавантаження рахується як подача живлення: відкривається вікно сполучення з кодом `123456`. Прошивка, слоти
 OTA та eFuse лишаються.
 
+**Режим складання.** Блок, зроблений з порожнім NVS (ключ `assembled` у просторі `nogps` дорівнює 0), підключається
+до телефонів без шифрування й без коду, не зберігає прив'язок і телефонів, а ключ `AUTH_SET` тримає лише в RAM.
+У рекламі стоїть прапорець 3 (біт 3), світлодіод показує два короткі спалахи з довгою паузою. Режим закінчується
+командою `ASSEMBLY_DONE` (блок відповідає `OK`, стирає NVS, як `FACTORY_RESET`, і перезавантажується звичайним) або першим
+нормальним сполученням у вікні після подачі живлення. `FACTORY_RESET` теж лишає звичайний блок (`assembled=1`).
+Блок з уже наявними записами в NVS, оновлений по OTA, стає звичайним. Так само стає звичайним блок, у якого прошивка стерла NVS при запуску (інший формат або немає вільної сторінки):
+це не новий блок. Протокол — у `docs/nogps/esp32-firmware-spec.md`
+репозиторію застосунку (BLE-17).
+
 У рекламі блока дані виробника мають версію `2`: байт прапорців і 4 символи ASCII id блока (`XXXX` з `NonGPS-XXXX`).
 Ім'я лишається у відповіді на сканування.
 
@@ -410,7 +419,7 @@ python tools/nogps_ble.py
 | `NGE` | блок → телефон | События и ошибки |
 | `NGI` | блок → телефон, после первого `HELLO` и по команде `INFO` | Версия и дата сборки, чип и плата, размер флеша, наибольший образ, рабочий раздел и подтверждён ли он, сколько раз блок включали питанием, ревизия платы |
 | `NGO` | блок → телефон, во время обновления | Сколько байт прошивки принято и состояние приёма |
-| `NGC` | телефон → блок | Команды: `HELLO`, `CAL_UP`, `CAL_BIAS`, `SET`, `EVENTS`, `INFO`, `BT_PAIR`, `BT_LIST`, `BT_FORGET`, `FACTORY_RESET`, `CAR_GET`, `CAR_SET`, `OTA_BEGIN`, `OTA_END`, `OTA_ABORT`, `REBOOT`, `PEER` и другие |
+| `NGC` | телефон → блок | Команды: `HELLO`, `CAL_UP`, `CAL_BIAS`, `SET`, `EVENTS`, `INFO`, `BT_PAIR`, `BT_LIST`, `BT_FORGET`, `FACTORY_RESET`, `ASSEMBLY_DONE`, `CAR_GET`, `CAR_SET`, `OTA_BEGIN`, `OTA_END`, `OTA_ABORT`, `REBOOT`, `PEER` и другие |
 | `NGX` | block → the other phones, on `PEER,<payload>` | `$NGX,1,<payload>`: the line one phone gave to `PEER`, for the other connected phone. No `NGA` reply; never sent back to the sender; only a phone that sent `HELLO` may send `PEER`; the line may be lost when the BLE queue is busy (like `NGD`), and the phone resends the next one; the payload is printable ASCII without `*` and `$`, 1 to 200 characters, else dropped. `PEER` is in the `caps` of `NGI` |
 | `NGA` | блок → телефон | Ответ на команду: `OK`, `ERR,<код>`, `PROGRESS,<%>` |
 

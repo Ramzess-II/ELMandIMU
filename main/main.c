@@ -46,6 +46,7 @@ static void init_nvs(void)
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
+        cfg_nvs_erased();
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
@@ -106,6 +107,11 @@ static void update_led(void)
 {
     if (!s_radio) {
         led_set(LED_OFF, 0);
+        return;
+    }
+    // BLE-17: over every other pattern, as a box that is not finished is to be seen at packing.
+    if (cfg_assembly()) {
+        led_set(LED_ASSEMBLY, 0);
         return;
     }
     net_state_t net;

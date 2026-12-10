@@ -74,6 +74,8 @@ static bool lit(led_base_t base, int blinks, int slot)
         return blinks ? blink : slot % 10 == 0;   // 0.1 с горит, 0.9 с нет
     case LED_ON:
         return !blink;
+    case LED_ASSEMBLY:
+        return slot % 10 == 0 || slot % 10 == 2;
     default:
         return false;
     }

@@ -28,6 +28,7 @@
 #define IDLE_DEADLINE_S     30      // encrypted and no write to RX or OTA this long: dropped (the app sends HELLO each 1 s)
 #define UNSECURE_EVENT_MS   10000   // BT_UNSECURE not more often than this
 #define SECREQ_DELAY_MS     1500    // столько ждём, что телефон включит шифрование сам
+#define ASSEMBLY_QUIET_MS   3000    // assembly mode: a phone that writes nothing this long after it subscribed waits for the pairing
 #define LOCKOUT_S           60      // пауза после трёх неверных кодов подряд
 #define MAX_FAILS           3
 #define RX_QUEUE            16      // 4 KB: the app sends up to 9 CAR_SET next to HELLO, and two phones share it
@@ -53,6 +54,8 @@ typedef struct {
     bool secure, subscribed, pairing;
     bool admitted;              // new phone pairing in the recovery window, not finished
     bool paired;                // paired with the code on this link: AUTH_SET may replace the key of the phone
+    bool want_pair;             // assembly mode: the phone is a normal app: it sent AUTH or AUTH_SET, or stays silent (BLE-17)
+    bool wrote;                 // the phone wrote to RX or OTA on this link
     bool peer_bonded, secreq_sent, resolved, unsecure_logged;
     int secreq_rc;              // the result of our own ble_gap_security_initiate(), valid with secreq_sent
     int enc_status;             // the status of the last failed encryption, 0 if none
@@ -61,6 +64,7 @@ typedef struct {
     uint32_t at_s;              // секунды от включения
     uint32_t last_rx_s;         // the last write to RX or OTA, or the moment the link got encrypted
     uint32_t at_ms, secure_ms;  // миллисекунды от включения
+    uint32_t sub_ms;            // when the phone subscribed to TX
 } link_t;
 
 void ble_store_config_init(void);
@@ -68,6 +72,10 @@ void ble_store_config_init(void);
 // Стек нельзя останавливать, пока другая задача шлёт через него уведомление.
 static SemaphoreHandle_t s_lock;
 static bool s_up;
+// The GATT table of this boot: with the assembly mode (BLE-17) RX and OTA take writes on a link that is not encrypted.
+// Chosen once, as the stack is restarted by the radio switch; the mode itself ends at the first pairing
+// (cfg_assembly), the table only at the next boot.
+static bool s_open_table;
 static volatile bool s_stopping;
 static QueueHandle_t s_rx;
 static char s_name[32];
@@ -78,6 +86,7 @@ static void (*s_ota_cb)(uint16_t conn, const uint8_t *msg, size_t len);
 #define ADV_OPEN 0x01
 #define ADV_FULL 0x02
 #define ADV_PHONES 0x04
+#define ADV_ASSEMBLY 0x08
 // Version 2: the flags byte, then the 4 characters of the box id (the XXXX of NonGPS-XXXX), as the scan response
 // may not reach a phone that has the name cached.
 #define ADV_ID_LEN 4
@@ -117,6 +126,12 @@ static bool pairing_allowed(void)
 {
     uint32_t now = now_s();
     return now < s_window_until && now >= s_lock_until;
+}
+
+// A link that carries data: encrypted, or any link in the assembly mode.
+static bool link_open(const link_t *l)
+{
+    return l->secure || cfg_assembly();
 }
 
 static bool full(void)
@@ -173,7 +188,7 @@ static void log_unsecure(link_t *l)
 {
     static uint32_t last_ms;
     uint32_t now = now_ms();
-    if (l->secure || l->pairing || l->unsecure_logged || pairing_allowed()) {
+    if (l->secure || l->pairing || l->unsecure_logged || pairing_allowed() || cfg_assembly()) {
         return;
     }
     l->unsecure_logged = true;
@@ -353,7 +368,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg);
 // Данные можно менять и на ходу, не останавливая рекламу.
 static uint8_t adv_flags(void)
 {
-    return (pairing_allowed() ? ADV_OPEN : 0) | (full() ? ADV_FULL : 0) | (s_bonds > 0 ? ADV_PHONES : 0);
+    return (pairing_allowed() ? ADV_OPEN : 0) | (full() ? ADV_FULL : 0) | (s_bonds > 0 ? ADV_PHONES : 0) |
+           (cfg_assembly() ? ADV_ASSEMBLY : 0);
 }
 
 static int set_adv_data(void)
@@ -419,7 +435,18 @@ static void link_steps(link_t *l)
 {
     uint16_t conn = l->conn;
     uint32_t now = now_ms();
-    if (!l->secure) {
+    // The Android app sends nothing to a box it is not paired with, and pairs when the box asks (BLE-17); the app of the
+    // assembly mode sends HELLO at once.
+    if (cfg_assembly() && l->subscribed && !l->wrote && now - l->sub_ms >= ASSEMBLY_QUIET_MS) {
+        l->want_pair = true;
+    }
+    if (cfg_assembly() && l->want_pair && !l->secure && !l->secreq_sent && !l->pairing && pairing_allowed()) {
+        // The first normal pairing ends the mode (BLE-17); nothing else on an open link starts it, iOS in particular.
+        l->secreq_sent = true;
+        l->secreq_rc = ble_gap_security_initiate(conn);
+        ESP_LOGI(TAG, "assembly: a normal app asks for the pairing (%d)", l->secreq_rc);
+    }
+    if (!l->secure && !cfg_assembly()) {
         if (!l->secreq_sent && !l->pairing && now - l->at_ms >= SECREQ_DELAY_MS &&
             (l->peer_bonded || pairing_allowed())) {
             l->secreq_sent = true;
@@ -487,6 +514,11 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         l->conn = ev->connect.conn_handle;
         l->at_s = now_s();
         l->at_ms = now_ms();
+        if (cfg_assembly()) {
+            // No encryption comes: the link is tuned and watched from the connection on.
+            l->secure_ms = l->at_ms;
+            l->last_rx_s = l->at_s;
+        }
         gate();
         if (ble_gap_conn_find(ev->connect.conn_handle, &d) == 0) {
             bool bonded = is_bonded(&d.peer_id_addr);
@@ -531,11 +563,19 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         }
         bool was_pairing = l->pairing;
         l->pairing = false;
+        if (was_pairing) {
+            l->last_rx_s = now_s();    // the idle time did not run while the code was typed
+        }
         // Cleared after the keys were stored: the event follows the store write.
         l->admitted = false;
         if (ev->enc_change.status != 0) {
             if (was_pairing) {
                 pair_failed(ev->enc_change.status);
+                if (cfg_assembly()) {
+                    // The link is open in the mode and secreq_sent blocks a second request: drop it, so the app
+                    // reconnects and is asked again instead of staying on an unencrypted link it counts as paired.
+                    ble_gap_terminate(ev->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                }
             } else {
                 l->enc_status = ev->enc_change.status;
                 ESP_LOGW(TAG, "шифрование не включилось: %d", ev->enc_change.status);
@@ -560,6 +600,12 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (was_pairing) {
             char a[BLE_ADDR_LEN];
             addr_str(&d.peer_id_addr, a);
+            if (cfg_assembly()) {
+                // The first bond makes the box a normal one; links that are not encrypted lose their writes.
+                cfg_assembly_end();
+                net_assembly_paired(ev->enc_change.conn_handle, a);
+                events_add('I', "ASSEMBLY_END", "%s", a);
+            }
             // A phone that pairs again keeps its record and key: it may still hold the key as proven and would
             // refuse the box on ERR,NOKEY (#37). A phone that lost the key replaces it on this link (AUTH_SET).
             l->paired = true;
@@ -584,6 +630,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         l = link_find(ev->subscribe.conn_handle);
         if (l && ev->subscribe.attr_handle == s_tx_handle) {
             l->subscribed = ev->subscribe.cur_notify;
+            l->sub_ms = now_ms();
         }
         return 0;
 
@@ -658,10 +705,11 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     }
     link_t *l = link_find(conn);
-    if (!l || !l->secure) {
+    if (!l || !link_open(l)) {
         return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     }
     l->last_rx_s = now_s();
+    l->wrote = true;
     if (attr == s_rx_handle) {
         rx_item_t it;
         it.conn = conn;
@@ -684,33 +732,38 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     return 0;
 }
 
+#define RX_FLAGS_OPEN (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP)
+#define OTA_FLAGS_OPEN BLE_GATT_CHR_F_WRITE_NO_RSP
+#define PROTECT (BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN)
+
+// Not const: stack_up() takes the protection off RX and OTA before the table is registered in the assembly mode.
+static struct ble_gatt_chr_def s_chrs[] = {
+    {
+        .uuid = &s_uuid_tx.u,
+        .access_cb = chr_access,
+        .val_handle = &s_tx_handle,
+        .flags = BLE_GATT_CHR_F_NOTIFY,
+    },
+    {
+        .uuid = &s_uuid_rx.u,
+        .access_cb = chr_access,
+        .val_handle = &s_rx_handle,
+        .flags = RX_FLAGS_OPEN | PROTECT,
+    },
+    {
+        .uuid = &s_uuid_ota.u,
+        .access_cb = chr_access,
+        .val_handle = &s_ota_handle,
+        .flags = OTA_FLAGS_OPEN | PROTECT,
+    },
+    {0},
+};
+
 static const struct ble_gatt_svc_def s_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = &s_uuid_svc.u,
-        .characteristics = (struct ble_gatt_chr_def[]) {
-            {
-                .uuid = &s_uuid_tx.u,
-                .access_cb = chr_access,
-                .val_handle = &s_tx_handle,
-                .flags = BLE_GATT_CHR_F_NOTIFY,
-            },
-            {
-                .uuid = &s_uuid_rx.u,
-                .access_cb = chr_access,
-                .val_handle = &s_rx_handle,
-                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
-                         BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN,
-            },
-            {
-                .uuid = &s_uuid_ota.u,
-                .access_cb = chr_access,
-                .val_handle = &s_ota_handle,
-                .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC |
-                         BLE_GATT_CHR_F_WRITE_AUTHEN,
-            },
-            {0},
-        },
+        .characteristics = s_chrs,
     },
     {0},
 };
@@ -770,6 +823,8 @@ static esp_err_t stack_up(void)
     if (err != ESP_OK) {
         return err;
     }
+    s_chrs[1].flags = RX_FLAGS_OPEN | (s_open_table ? 0 : PROTECT);
+    s_chrs[2].flags = OTA_FLAGS_OPEN | (s_open_table ? 0 : PROTECT);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = on_store_status;
@@ -817,6 +872,7 @@ esp_err_t ble_start(const char *name, bool pair_window, bool reset)
     }
     s_power_window = pair_window;
     s_reset = reset;
+    s_open_table = cfg_assembly();
     esp_err_t err = stack_up();
     s_up = err == ESP_OK;
     return err;
@@ -860,7 +916,7 @@ void ble_get_state(ble_state_t *out)
     out->secure = false;
     for (int i = 0; i < BLE_LINKS; i++) {
         out->connected |= s_links[i].conn != BLE_HS_CONN_HANDLE_NONE;
-        out->secure |= s_links[i].secure;
+        out->secure |= s_links[i].conn != BLE_HS_CONN_HANDLE_NONE && link_open(&s_links[i]);
     }
     out->pairing = pairing_allowed();
     out->bonds = s_bonds;
@@ -869,7 +925,7 @@ void ble_get_state(ble_state_t *out)
 bool ble_link_up(uint16_t conn)
 {
     link_t *l = link_find(conn);
-    return l && l->secure;
+    return l && link_open(l);
 }
 
 int ble_link_mtu(uint16_t conn)
@@ -890,6 +946,18 @@ bool ble_link_addr(uint16_t conn, char addr[BLE_ADDR_LEN])
     }
     xSemaphoreGive(s_lock);
     return ok;
+}
+
+void ble_link_want_pairing(uint16_t conn)
+{
+    if (!s_lock || xSemaphoreTake(s_lock, pdMS_TO_TICKS(500)) != pdTRUE) {
+        return;
+    }
+    link_t *l = s_up ? link_find(conn) : NULL;
+    if (l) {
+        l->want_pair = true;
+    }
+    xSemaphoreGive(s_lock);
 }
 
 bool ble_link_paired(uint16_t conn)
@@ -917,7 +985,7 @@ int ble_send(uint16_t to, const char *data, int len)
     int need = 0;
     for (int i = 0; s_up && i < BLE_LINKS; i++) {
         link_t *l = &s_links[i];
-        if (l->secure && l->subscribed && (to == BLE_TO_ALL || to == l->conn)) {
+        if (link_open(l) && l->subscribed && (to == BLE_TO_ALL || to == l->conn)) {
             // A notification may take two buffers of the stack.
             need += 2 * chunks(len, l->mtu - 3);
         }
@@ -930,7 +998,7 @@ int ble_send(uint16_t to, const char *data, int len)
     if (need > 0 && os_msys_num_free() >= MSYS_RESERVE + need) {
         for (int i = 0; i < BLE_LINKS; i++) {
             link_t *l = &s_links[i];
-            if (!l->secure || !l->subscribed || (to != BLE_TO_ALL && to != l->conn)) {
+            if (!link_open(l) || !l->subscribed || (to != BLE_TO_ALL && to != l->conn)) {
                 continue;
             }
             int max = l->mtu - 3;
@@ -996,12 +1064,12 @@ void ble_poll(void)
             // Чужой, который подключился и молчит, не должен занимать соединение вечно.
             int deadline = pairing_allowed() ? SECURE_DEADLINE_S : UNPAIRED_DEADLINE_S;
             // Signed: the host task sets at_s on connect without s_lock, possibly after `now` was read.
-            if (!l->secure && !l->pairing && (int32_t)(now - l->at_s) >= deadline) {
+            if (!link_open(l) && !l->pairing && (int32_t)(now - l->at_s) >= deadline) {
                 ESP_LOGW(TAG, "проверка не пройдена за %d с — отключаю", deadline);
                 log_unsecure(l);
                 ble_gap_terminate(l->conn, BLE_ERR_REM_USER_CONN_TERM);
                 l->at_s = now;
-            } else if (l->secure && (int32_t)(now - l->last_rx_s) >= IDLE_DEADLINE_S) {
+            } else if (link_open(l) && !l->pairing && (int32_t)(now - l->last_rx_s) >= IDLE_DEADLINE_S) {
                 // A phone whose GATT client died while the link stayed up holds a slot, and two of them hide the box.
                 // The difference is signed: the host task writes last_rx_s without s_lock and can make it newer
                 // than `now` (a write to RX or OTA, or ENC_CHANGE, right after now_s()); an unsigned difference
