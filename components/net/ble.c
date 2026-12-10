@@ -571,6 +571,11 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         if (ev->enc_change.status != 0) {
             if (was_pairing) {
                 pair_failed(ev->enc_change.status);
+                if (cfg_assembly()) {
+                    // The link is open in the mode and secreq_sent blocks a second request: drop it, so the app
+                    // reconnects and is asked again instead of staying on an unencrypted link it counts as paired.
+                    ble_gap_terminate(ev->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                }
             } else {
                 l->enc_status = ev->enc_change.status;
                 ESP_LOGW(TAG, "шифрование не включилось: %d", ev->enc_change.status);
