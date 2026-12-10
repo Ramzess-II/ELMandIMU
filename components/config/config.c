@@ -22,6 +22,7 @@
 static uint32_t s_power_ons;
 static uint32_t s_quick_ons;
 static volatile bool s_assembly;
+static bool s_nvs_erased;   // init_nvs() erased the partition at this boot: a field box, not a new one
 
 typedef enum { T_STR, T_INT, T_FLOAT } type_t;
 
@@ -182,7 +183,7 @@ static void load_assembly(void)
         return;
     }
     nvs_iterator_t it = NULL;
-    bool empty = nvs_entry_find(NVS_DEFAULT_PART_NAME, NULL, NVS_TYPE_ANY, &it) == ESP_ERR_NVS_NOT_FOUND;
+    bool empty = !s_nvs_erased && nvs_entry_find(NVS_DEFAULT_PART_NAME, NULL, NVS_TYPE_ANY, &it) == ESP_ERR_NVS_NOT_FOUND;
     if (it) {
         nvs_release_iterator(it);
     }
@@ -190,6 +191,11 @@ static void load_assembly(void)
     s_assembly = write_assembled(empty ? 0 : 1) && empty;
     ESP_LOGI(TAG, "assembled key missing, NVS %s: %s mode", empty ? "empty" : "not empty",
              s_assembly ? "assembly" : "normal");
+}
+
+void cfg_nvs_erased(void)
+{
+    s_nvs_erased = true;
 }
 
 bool cfg_assembly(void)

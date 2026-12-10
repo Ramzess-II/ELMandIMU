@@ -32,6 +32,8 @@ void cfg_quick_power_ons_clear(void);
 
 // The assembly mode (spec BLE-17): NVS key assembled=0. Set by cfg_init from the key; a missing key means a bench box
 // (assembly) when the NVS has no entry at all and a field box updated by OTA (normal) otherwise, and is written.
+// Called by main when it erased the NVS partition at boot: the box is not a new one, so it is never in the assembly mode.
+void cfg_nvs_erased(void);
 bool cfg_assembly(void);
 // The first normal pairing ends the mode for good: writes assembled=1.
 void cfg_assembly_end(void);
