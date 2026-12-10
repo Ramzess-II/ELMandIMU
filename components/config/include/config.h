@@ -41,6 +41,11 @@ void cfg_assembly_end(void);
 // FACTORY_RESET and ASSEMBLY_DONE: erases the whole NVS partition (settings, phones, bonds, car values, counters), then
 // writes assembled=1. The firmware, the OTA slots and the eFuse stay. The caller reboots; that boot counts as a power-on (cfg_after_factory_reset).
 void cfg_factory_reset(void);
+// The board revision (NVS namespace nogps_hw, key rev), or CONFIG_NOGPS_HW_REVISION when none is stored. out holds
+// CFG_HW_REV_SIZE at least. cfg_factory_reset keeps it. A label only: nothing depends on it.
+#define CFG_HW_REV_SIZE 5
+void cfg_hw_revision(char *out, size_t size);
+bool cfg_hw_revision_set(const char *rev);
 // True on the boot that follows cfg_factory_reset.
 bool cfg_after_factory_reset(void);
 
