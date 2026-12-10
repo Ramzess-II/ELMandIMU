@@ -28,7 +28,7 @@
 #define IDLE_DEADLINE_S     30      // encrypted and no write to RX or OTA this long: dropped (the app sends HELLO each 1 s)
 #define UNSECURE_EVENT_MS   10000   // BT_UNSECURE not more often than this
 #define SECREQ_DELAY_MS     1500    // столько ждём, что телефон включит шифрование сам
-#define ASSEMBLY_QUIET_MS   3000    // assembly mode: a phone that subscribed and writes nothing this long waits for the pairing
+#define ASSEMBLY_QUIET_MS   3000    // assembly mode: a phone that writes nothing this long after it subscribed waits for the pairing
 #define LOCKOUT_S           60      // пауза после трёх неверных кодов подряд
 #define MAX_FAILS           3
 #define RX_QUEUE            16      // 4 KB: the app sends up to 9 CAR_SET next to HELLO, and two phones share it
@@ -64,6 +64,7 @@ typedef struct {
     uint32_t at_s;              // секунды от включения
     uint32_t last_rx_s;         // the last write to RX or OTA, or the moment the link got encrypted
     uint32_t at_ms, secure_ms;  // миллисекунды от включения
+    uint32_t sub_ms;            // when the phone subscribed to TX
 } link_t;
 
 void ble_store_config_init(void);
@@ -436,7 +437,7 @@ static void link_steps(link_t *l)
     uint32_t now = now_ms();
     // The Android app sends nothing to a box it is not paired with, and pairs when the box asks (BLE-17); the app of the
     // assembly mode sends HELLO at once.
-    if (cfg_assembly() && l->subscribed && !l->wrote && now - l->at_ms >= ASSEMBLY_QUIET_MS) {
+    if (cfg_assembly() && l->subscribed && !l->wrote && now - l->sub_ms >= ASSEMBLY_QUIET_MS) {
         l->want_pair = true;
     }
     if (cfg_assembly() && l->want_pair && !l->secure && !l->secreq_sent && !l->pairing && pairing_allowed()) {
@@ -624,6 +625,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         l = link_find(ev->subscribe.conn_handle);
         if (l && ev->subscribe.attr_handle == s_tx_handle) {
             l->subscribed = ev->subscribe.cur_notify;
+            l->sub_ms = now_ms();
         }
         return 0;
 
