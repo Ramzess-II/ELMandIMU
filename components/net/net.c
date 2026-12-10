@@ -1,5 +1,6 @@
 #include "net.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -321,12 +322,14 @@ static void send_ngi(uint16_t to)
     update_get_info(&u);
     uint32_t flash = 0;
     esp_flash_get_size(NULL, &flash);
+    char hw_rev[CFG_HW_REV_SIZE];
+    cfg_hw_revision(hw_rev, sizeof(hw_rev));
     send_line(to, proto_line(s_out, sizeof(s_out), "NGI,%d,%s,%s,%s,%s,%s,%lu,%lu,%s,%s,%s,%lu,%s",
                          PROTO_VERSION, u.version, u.build, CONFIG_IDF_TARGET, CONFIG_NOGPS_BOARD,
                          s_id, (unsigned long)(flash / 1024), (unsigned long)u.max_image, u.slot,
                          u.slot_state, u.can_update ? "BLE OTA CAR PHONES MULTI PEER AUTH RADIO_OFF"
                                                        : "BLE CAR PHONES MULTI PEER AUTH RADIO_OFF",
-                         (unsigned long)cfg_power_ons(), CONFIG_NOGPS_HW_REVISION));
+                         (unsigned long)cfg_power_ons(), hw_rev));
 }
 
 // ---- обновление прошивки (раздел 18) ----
@@ -994,6 +997,19 @@ static void handle_cmd(uint16_t from, char **f, int n, int64_t now)
         vTaskDelay(pdMS_TO_TICKS(FACTORY_RESET_DELAY_MS));
         cfg_factory_reset();
         esp_restart();
+    } else if (strcmp(cmd, "HW_REV") == 0 && cfg_assembly()) {
+        // The board revision (BLE-17), from any phone: R and 1-2 digits.
+        size_t len = n > 3 ? strlen(f[3]) : 0;
+        bool valid = len >= 2 && len <= 3 && f[3][0] == 'R' && isdigit((unsigned char)f[3][1]) &&
+                     (len == 2 || isdigit((unsigned char)f[3][2]));
+        if (!valid) {
+            send_reply(from, seq, "ERR,VALUE");
+        } else if (!cfg_hw_revision_set(f[3])) {
+            send_reply(from, seq, "ERR,NVS");
+        } else {
+            send_reply(from, seq, "OK");
+            send_ngi(from);
+        }
     } else if (strcmp(cmd, "FACTORY_RESET") == 0) {
         // Only the leader phone gets here (changes_box). The reply goes first; then the whole NVS partition goes and the
         // box reboots, which counts as a power-on: the pairing window opens on the empty box.

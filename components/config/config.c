@@ -19,6 +19,9 @@
 #define KEY_OLD_RECOVERY_CODE "rec_code"   // 0.5.x: the random recovery code, gone in 0.6.0
 #define KEY_ASSEMBLED "assembled"          // u8: 0 - assembly mode (BLE-17), 1 - a normal box
 
+#define HW_NAMESPACE "nogps_hw"   // the board revision: kept by FACTORY_RESET and ASSEMBLY_DONE, cleared by erase and flash
+#define KEY_HW_REV "rev"
+
 static uint32_t s_power_ons;
 static uint32_t s_quick_ons;
 static volatile bool s_assembly;
@@ -211,6 +214,36 @@ void cfg_assembly_end(void)
             ESP_LOGE(TAG, "assembled=1 not written");
         }
     }
+}
+
+void cfg_hw_revision(char *out, size_t size)
+{
+    nvs_handle_t h;
+    size_t len = size;
+    bool ok = nvs_open(HW_NAMESPACE, NVS_READONLY, &h) == ESP_OK;
+    if (ok) {
+        ok = nvs_get_str(h, KEY_HW_REV, out, &len) == ESP_OK;
+        nvs_close(h);
+    }
+    if (!ok) {
+        snprintf(out, size, "%s", CONFIG_NOGPS_HW_REVISION);
+    }
+}
+
+static bool write_hw_revision(const char *rev)
+{
+    nvs_handle_t h;
+    if (nvs_open(HW_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    bool ok = nvs_set_str(h, KEY_HW_REV, rev) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+bool cfg_hw_revision_set(const char *rev)
+{
+    return write_hw_revision(rev);
 }
 
 void cfg_init(int default_imu_odr, bool power_on)
@@ -557,6 +590,17 @@ static RTC_NOINIT_ATTR uint32_t s_factory_magic;
 
 void cfg_factory_reset(void)
 {
+    // The revision is a label of the board, not a setting: it goes over the erase.
+    char rev[CFG_HW_REV_SIZE] = "";
+    bool have_rev = false;
+    {
+        nvs_handle_t h;
+        size_t len = sizeof(rev);
+        if (nvs_open(HW_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            have_rev = nvs_get_str(h, KEY_HW_REV, rev, &len) == ESP_OK;
+            nvs_close(h);
+        }
+    }
     nvs_flash_deinit();
     esp_err_t err = nvs_flash_erase();
     if (err != ESP_OK) {
@@ -567,6 +611,9 @@ void cfg_factory_reset(void)
     if (err == ESP_OK) {
         if (!write_assembled(1)) {
             ESP_LOGE(TAG, "factory reset: assembled=1 not written");
+        }
+        if (have_rev && !write_hw_revision(rev)) {
+            ESP_LOGE(TAG, "factory reset: the revision not written back");
         }
         nvs_flash_deinit();
     } else {
