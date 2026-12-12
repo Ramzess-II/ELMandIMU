@@ -588,7 +588,7 @@ void cfg_phone_erase(const char *addr)
 // RTC memory is kept over a software reset, not over a power-on.
 static RTC_NOINIT_ATTR uint32_t s_factory_magic;
 
-void cfg_factory_reset(void)
+void cfg_factory_reset(bool assembly)
 {
     // The revision is a label of the board, not a setting: it goes over the erase.
     char rev[CFG_HW_REV_SIZE] = "";
@@ -606,11 +606,12 @@ void cfg_factory_reset(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "factory reset: NVS erase: %s", esp_err_to_name(err));
     }
-    // The erased box would be taken for a bench box: FACTORY_RESET and ASSEMBLY_DONE both leave a normal one (BLE-17).
+    // The erased box would be taken for a bench box: FACTORY_RESET and ASSEMBLY_DONE both leave a normal one, only
+    // ASSEMBLY_RESET takes it back to the bench (BLE-17).
     err = nvs_flash_init();
     if (err == ESP_OK) {
-        if (!write_assembled(1)) {
-            ESP_LOGE(TAG, "factory reset: assembled=1 not written");
+        if (!write_assembled(assembly ? 0 : 1)) {
+            ESP_LOGE(TAG, "factory reset: assembled=%d not written", assembly ? 0 : 1);
         }
         if (have_rev && !write_hw_revision(rev)) {
             ESP_LOGE(TAG, "factory reset: the revision not written back");
@@ -619,7 +620,7 @@ void cfg_factory_reset(void)
     } else {
         ESP_LOGE(TAG, "factory reset: NVS init: %s", esp_err_to_name(err));
     }
-    s_assembly = false;
+    s_assembly = assembly;
     s_factory_magic = FACTORY_MAGIC;
 }
 
