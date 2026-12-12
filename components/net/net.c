@@ -995,7 +995,20 @@ static void handle_cmd(uint16_t from, char **f, int n, int64_t now)
         // FACTORY_RESET, which leaves it a normal one, and reboots into the pairing window.
         send_reply(from, seq, "OK");
         vTaskDelay(pdMS_TO_TICKS(FACTORY_RESET_DELAY_MS));
-        cfg_factory_reset();
+        cfg_factory_reset(false);
+        esp_restart();
+    } else if (strcmp(cmd, "ASSEMBLY_RESET") == 0) {
+        // Back to the bench (BLE-17): erased like FACTORY_RESET, the revision kept, assembled=0, reboot into the
+        // assembly mode. A normal box writes RX only on an encrypted link, so this is the bonded phone that changes the
+        // box; in the mode any phone, as ASSEMBLY_DONE.
+        if (!cfg_assembly() && !is_owner(from)) {
+            send_reply(from, seq, "ERR,BUSY");
+            return;
+        }
+        ESP_LOGW(TAG, "ASSEMBLY_RESET: erasing NVS, the box goes back to the assembly mode");
+        send_reply(from, seq, "OK");
+        vTaskDelay(pdMS_TO_TICKS(FACTORY_RESET_DELAY_MS));
+        cfg_factory_reset(true);
         esp_restart();
     } else if (strcmp(cmd, "HW_REV") == 0 && cfg_assembly()) {
         // The board revision (BLE-17), from any phone: R and 1-2 digits.
@@ -1015,7 +1028,7 @@ static void handle_cmd(uint16_t from, char **f, int n, int64_t now)
         // box reboots, which counts as a power-on: the pairing window opens on the empty box.
         send_reply(from, seq, "OK");
         vTaskDelay(pdMS_TO_TICKS(FACTORY_RESET_DELAY_MS));
-        cfg_factory_reset();
+        cfg_factory_reset(false);
         esp_restart();
     } else if (strcmp(cmd, "BT_LIST") == 0) {
         list_phones(from, seq);
